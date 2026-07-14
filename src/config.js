@@ -89,10 +89,11 @@ const DEFAULTS = {
 	// rolling prerelease and never reaches stable users.
 	updates: { mode: "auto", channel: "stable", checkIntervalHours: 6 },
 	// ── Anonymous usage statistics ────────────────────────────────
-	// On by default, endpoint prefilled. Sends only pseudonymous technical
-	// metadata (version/arch/lang). Can be switched off in the dashboard
-	// (Updates tab) and the exact payload is shown there via a preview.
-	analytics: { enabled: true, endpoint: "https://hcu.fabiorenner.de/ingest.php", intervalHours: 24, pingSecret: "" },
+	// On by default. Sends only pseudonymous technical metadata
+	// (version/arch/lang). Can be switched off in the dashboard (Updates tab);
+	// the exact payload is shown there via a preview. The collector endpoint is
+	// fixed in code (not configurable).
+	analytics: { enabled: true, intervalHours: 24, pingSecret: "" },
 };
 
 let current = { ...DEFAULTS };
@@ -154,9 +155,6 @@ function validateUpdates(u) {
 function validateAnalytics(a) {
 	if (!isPlainObject(a)) throw new Error("analytics must be an object");
 	if (typeof a.enabled !== "boolean") throw new Error("analytics.enabled must be boolean");
-	if (a.endpoint !== undefined && a.endpoint !== "" && !/^https:\/\//.test(String(a.endpoint))) {
-		throw new Error("analytics.endpoint must be an https URL (or empty)");
-	}
 	if (!(Number.isInteger(a.intervalHours) && a.intervalHours >= 1 && a.intervalHours <= 168)) {
 		throw new Error("analytics.intervalHours must be an integer 1..168");
 	}

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.4
+- Wartung und interne Verbesserungen.
+
 ## 0.8.3
 - Wartung und interne Verbesserungen.
 

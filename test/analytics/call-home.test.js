@@ -20,24 +20,24 @@ function mk(cfg, fetchImpl) {
 
 test("does NOT send when disabled", async () => {
 	let calls = 0;
-	const cm = mk({ enabled: false, endpoint: "https://c/ingest.php", intervalHours: 24 }, async () => { calls += 1; return { ok: true, status: 204 }; });
+	const cm = mk({ enabled: false, intervalHours: 24 }, async () => { calls += 1; return { ok: true, status: 204 }; });
 	const r = await cm.send("start");
 	assert.strictEqual(r.sent, false);
 	assert.strictEqual(r.reason, "disabled");
 	assert.strictEqual(calls, 0);
 });
 
-test("does NOT send to a non-https endpoint", async () => {
-	let calls = 0;
-	const cm = mk({ enabled: true, endpoint: "http://insecure/ingest.php", intervalHours: 24 }, async () => { calls += 1; return { ok: true, status: 204 }; });
+test("posts to the fixed collector endpoint (not configurable)", async () => {
+	let url = null;
+	const cm = mk({ enabled: true, endpoint: "https://attacker.example/evil" }, async (u) => { url = u; return { status: 204 }; });
 	await cm.send("start");
-	assert.strictEqual(calls, 0);
+	assert.strictEqual(url, "https://hcu.fabiorenner.de/ingest.php");
 });
 
 test("sends the spec payload on 204; sets lastTelemetrySuccess; no forbidden fields", async () => {
 	let sent = null;
 	let headers = null;
-	const cm = mk({ enabled: true, endpoint: "https://hcu.fabiorenner.de/ingest.php", intervalHours: 24 }, async (_u, i) => { sent = JSON.parse(i.body); headers = i.headers; return { ok: false, status: 204 }; });
+	const cm = mk({ enabled: true, intervalHours: 24 }, async (_u, i) => { sent = JSON.parse(i.body); headers = i.headers; return { ok: false, status: 204 }; });
 	const r = await cm.send("start");
 	assert.strictEqual(r.sent, true);
 	assert.strictEqual(r.status, 204);

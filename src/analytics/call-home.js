@@ -15,6 +15,8 @@ const path = require("node:path");
 const { randomUUID, createHash } = require("node:crypto");
 const { PLUGIN_ID } = require("../plugin-meta");
 
+// Fixed collector endpoint — not configurable and not surfaced in the UI.
+const ENDPOINT = "https://hcu.fabiorenner.de/ingest.php";
 const MAX_BYTES = 4096;
 const TOTAL_TIMEOUT_MS = 5000;
 const RETRY_MS = 15 * 60 * 1000; // no fast retry loop
@@ -48,10 +50,7 @@ class CallHome {
 	}
 
 	_cfg() { return this._deps.getConfig() || {}; }
-	enabled() {
-		const c = this._cfg();
-		return !!c.enabled && typeof c.endpoint === "string" && c.endpoint.startsWith("https://");
-	}
+	enabled() { return !!this._cfg().enabled; }
 	async _installId() {
 		if (!this._idPromise) this._idPromise = loadInstallId(this._deps.dataDir);
 		return this._idPromise;
@@ -96,7 +95,7 @@ class CallHome {
 		const ctrl = new AbortController();
 		const to = setTimeout(() => ctrl.abort(), TOTAL_TIMEOUT_MS);
 		try {
-			const res = await this._fetch(c.endpoint, { method: "POST", headers, body, signal: ctrl.signal });
+			const res = await this._fetch(ENDPOINT, { method: "POST", headers, body, signal: ctrl.signal });
 			clearTimeout(to);
 			if (res.status === 204 || res.ok) {
 				this._last.success = Date.now();

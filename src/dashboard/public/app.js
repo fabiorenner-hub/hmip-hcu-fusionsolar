@@ -248,7 +248,6 @@ async function loadAnalytics() {
 		const cfg = await fetch("/api/config").then((r) => r.json());
 		const a = cfg.analytics || {};
 		if ($("anaEnabled")) $("anaEnabled").checked = !!a.enabled;
-		if ($("anaEndpoint")) $("anaEndpoint").value = a.endpoint || "";
 	} catch {
 		/* ignore */
 	}
@@ -262,7 +261,7 @@ async function loadAnalytics() {
 
 async function saveAnalytics() {
 	if (!(await ensureAdmin())) return;
-	const analytics = { enabled: $("anaEnabled").checked, endpoint: $("anaEndpoint").value.trim() };
+	const analytics = { enabled: $("anaEnabled").checked };
 	try {
 		await writeJSON("/api/config", { analytics });
 		$("anaStatus").textContent = "Gespeichert.";
