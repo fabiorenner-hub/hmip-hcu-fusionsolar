@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.8.2
+- **OTA-Installation mit sauberer Fortschrittsanzeige**: Der „Jetzt
+  aktualisieren"-Button ist während des gesamten Vorgangs gesperrt (keine
+  Doppelklicks mehr), eine Schritt-Anzeige (Installieren → Neustart → Fertig)
+  mit Ladebalken begleitet den Ablauf. Der Neustart wird sauber abgewartet
+  (Polling der neuen Version) und die Seite danach automatisch neu geladen —
+  das frühere „Failed to fetch" beim erneuten Klick entfällt.
+- **OTA standardmäßig aktiv** auf dem Stable-Kanal (Modus „Automatisch").
+- Fix: Beim Betrieb aus einem OTA-Payload wird die laufende Version jetzt
+  korrekt angezeigt (aus der Laufzeitumgebung statt aus einer nicht
+  mitgelieferten `package.json`).
+
+## 0.8.1
+- **Umbenennung**: Der Dashboard-Titel oben links heißt jetzt
+  „HmIP FusionSolar Bridge" (vorher „Sun2000 · HmIP"); auch der Browser-Tab-Titel
+  wurde angepasst.
+
+## 0.8.0
+Neues OTA-Update-System mit zwei Kanälen (stabil + experimentell).
+
+### OTA-Updates
+- **Bootstrap-Loader** (`src/bootstrap/loader.js`) als Container-Einstieg: er
+  entscheidet zwischen dem Image-Build und einem OTA-Payload aus
+  `/data/ota/active`, mit **Crash-Loop-Schutz** (max. 3 Fehlstarts →
+  Quarantäne) und automatischem **Rollback auf das Image**. Der Loader nutzt
+  ausschließlich Node-Builtins, damit ein kaputtes Payload ihn nie mitreißt.
+- **Zwei Kanäle**: `stable` (neuestes Release) und `experimental` (rollierender
+  Prerelease, Tag `experimental`). Experimental erhöht nie die Versionsnummer
+  (`X.Y.Z+exp.<utc>`), erreicht nie Stable-Nutzer.
+- **Integrität**: Payloads werden per Pflicht-`sha256` gegen ihr Manifest
+  geprüft, optional per Ed25519 signiert; Pfad-Traversal-Guard beim Entpacken;
+  atomarer `active/`-Tausch.
+- **Neuer „Updates"-Tab**: installierte (Kern-) und laufende (OTA-)Version +
+  neueste, Kanal-/Modus-Umschalter, „Jetzt prüfen" / „Jetzt aktualisieren"
+  bzw. Hinweis „Kern-Update nötig". Neue Endpunkte
+  `/api/ota/status|check|install`.
+
+### Technik
+- Neue Module unter `src/ota/` (semver, manifest, github, verify, state,
+  installer, manager); `index.js` exportiert jetzt `main()` und meldet dem
+  Loader einen erfolgreichen Start.
+- Neue Tests (Semver/Build-Vergleich, Release-Parsing, Manifest/Signatur,
+  Installer-Pfad-Guard + Staging, Loader-Entscheidungsbaum, Manager-Kanäle).
+  Build-Skripte `build:ota[:exp]` + `publish:ota:exp`.
+
 ## 0.7.0
 Versionsanzeige im Header und automatische Update-Hinweise.
 

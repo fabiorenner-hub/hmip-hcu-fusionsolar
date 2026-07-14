@@ -9,14 +9,19 @@ const access = require("./access");
 const updateCheck = require("../update-check");
 const { REG } = require("../sun2000/registers");
 
-let PKG_VERSION = "0.0.0";
-try {
-	PKG_VERSION = require("../../package.json").version || PKG_VERSION;
-} catch {
-	/* ignore */
+// Running version: when booted from an OTA payload the loader sets
+// HMIP_OTA_VERSION; the image sets HMIP_VERSION (Dockerfile). Fall back to
+// package.json for local/dev runs (the OTA bundle does not ship package.json).
+let PKG_VERSION = process.env.HMIP_OTA_VERSION || process.env.HMIP_VERSION || "";
+if (!PKG_VERSION) {
+	try {
+		PKG_VERSION = require("../../package.json").version || "0.0.0";
+	} catch {
+		PKG_VERSION = "0.0.0";
+	}
 }
 
-function buildServer({ getSnapshot, getModbus, getConfig, saveConfig, restoreConfig, getHcuStatus, getDevices, scheduleReset, clearPersistedSn, notifications }) {
+function buildServer({ getSnapshot, getModbus, getConfig, saveConfig, restoreConfig, getHcuStatus, getDevices, scheduleReset, clearPersistedSn, notifications, ota, callHome }) {
 	const app = express();
 	app.use(express.json({ limit: "256kb" }));
 
@@ -501,6 +506,31 @@ function buildServer({ getSnapshot, getModbus, getConfig, saveConfig, restoreCon
 			releaseUrl: u.releaseUrl,
 			checkedAt: u.checkedAt,
 		});
+	});
+
+	// ── OTA update endpoints (LAN-gated; install additionally requires admin) ──
+	app.get("/api/ota/status", (_req, res) => {
+		if (!ota) return res.status(503).json({ error: { code: "no-ota", message: "OTA not available" } });
+		res.json(ota.getStatus());
+	});
+	app.post("/api/ota/check", async (_req, res) => {
+		if (!ota) return res.status(503).json({ error: { code: "no-ota", message: "OTA not available" } });
+		try { res.json(await ota.check()); } catch (e) { res.status(500).json({ error: { code: "check-failed", message: e.message } }); }
+	});
+	app.post("/api/ota/install", requireAdmin, async (_req, res) => {
+		if (!ota) return res.status(503).json({ error: { code: "no-ota", message: "OTA not available" } });
+		try {
+			const r = await ota.install();
+			res.status(r.ok ? 200 : 400).json(r);
+		} catch (e) {
+			res.status(500).json({ error: { code: "install-failed", message: e.message } });
+		}
+	});
+
+	// Analytics transparency: shows exactly what a call-home would send.
+	app.get("/api/analytics/preview", async (_req, res) => {
+		if (!callHome) return res.status(503).json({ error: { code: "no-analytics", message: "analytics not available" } });
+		try { res.json(await callHome.preview()); } catch (e) { res.status(500).json({ error: { code: "preview-failed", message: e.message } }); }
 	});
 
 	app.get("/healthz", (_req, res) => {

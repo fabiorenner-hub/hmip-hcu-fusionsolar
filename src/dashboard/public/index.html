@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width,initial-scale=1" />
-		<title>Sun2000 · HmIP Plugin</title>
+		<title>HmIP FusionSolar Bridge</title>
 		<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='5' fill='%234fbfa8'/%3E%3Cg stroke='%234fbfa8' stroke-width='2' stroke-linecap='round'%3E%3Cline x1='12' y1='1' x2='12' y2='4'/%3E%3Cline x1='12' y1='20' x2='12' y2='23'/%3E%3Cline x1='1' y1='12' x2='4' y2='12'/%3E%3Cline x1='20' y1='12' x2='23' y2='12'/%3E%3C/g%3E%3C/svg%3E" />
 		<link rel="manifest" href="manifest.webmanifest" />
 		<link rel="stylesheet" href="style.css" />
@@ -24,7 +24,7 @@
 						<line x1="17.5" y1="6.5" x2="19.5" y2="4.5" />
 					</g>
 				</svg>
-				<h1>Sun2000 · HmIP</h1>
+				<h1>HmIP FusionSolar Bridge</h1>
 				<button id="versionBadge" class="versionBadge" type="button" hidden></button>
 			</div>
 			<div class="status">
@@ -463,6 +463,64 @@
 						<button id="btnFullReset" class="danger">Komplett-Reset</button>
 						<span id="resetStatus" class="muted"></span>
 					</div>
+				</div>
+			</section>
+
+			<!-- ── Updates ────────────────────────────────────────── -->
+			<section id="tab-update" class="tab">
+				<div class="card">
+					<h3>Version &amp; Update</h3>
+					<dl id="otaVersions"></dl>
+					<div class="row">
+						<label class="toggle" title="Manuell oder automatisch aktualisieren">Modus
+							<select id="otaMode" class="ghost">
+								<option value="manual">Manuell</option>
+								<option value="auto">Automatisch</option>
+							</select>
+						</label>
+						<label class="toggle" title="Stabil oder experimenteller Vorab-Build">Kanal
+							<select id="otaChannel" class="ghost">
+								<option value="stable">Stabil</option>
+								<option value="experimental">Experimentell</option>
+							</select>
+						</label>
+					</div>
+					<div class="row">
+						<button id="otaCheck" class="ghost">Jetzt prüfen</button>
+						<button id="otaInstall" hidden>Jetzt aktualisieren</button>
+						<a id="otaCoreLink" class="ghost" href="#" target="_blank" rel="noopener" hidden>Kern-Update nötig (.tar.gz via HCUweb)</a>
+						<span id="otaStatusMsg" class="muted"></span>
+					</div>
+					<div class="otaProgress" id="otaProgress" hidden>
+						<div class="otaSteps" id="otaSteps">
+							<span class="otaStep" data-step="install">1 · Installieren</span>
+							<span class="otaStep" data-step="restart">2 · Neustart</span>
+							<span class="otaStep" data-step="done">3 · Fertig</span>
+						</div>
+						<div class="otaBarTrack"><div class="otaBar" id="otaBar"></div></div>
+						<span class="otaProgressMsg" id="otaProgressMsg"></span>
+					</div>
+					<p class="muted" id="otaExpHint" hidden>Experimentell: rollierender Vorab-Build — kann instabil sein und wird bei Fehlern automatisch auf die Image-Version zurückgerollt.</p>
+				</div>
+				<div class="card">
+					<h3>Anonyme Nutzungsstatistik</h3>
+					<p class="muted">
+						Standardmäßig <strong>aus</strong>. Es werden keine persönlichen Daten, keine
+						Geräte-, Namens- oder Ortsdaten und keine Tokens gesendet — nur eine anonyme,
+						dauerhafte Installations-ID und aggregierte Zahlen. HTTPS-only, best-effort.
+					</p>
+					<label class="toggle"><input type="checkbox" id="anaEnabled" /> Anonyme Nutzungsstatistik senden</label>
+					<label>Endpoint (https)
+						<input type="text" id="anaEndpoint" placeholder="https://…" />
+					</label>
+					<div class="row">
+						<button id="anaSave">Speichern</button>
+						<span id="anaStatus" class="muted"></span>
+					</div>
+					<details>
+						<summary>Was wird gesendet?</summary>
+						<pre class="mono" id="anaPreview">…</pre>
+					</details>
 				</div>
 			</section>
 

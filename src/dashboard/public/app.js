@@ -9,7 +9,7 @@
 const I18N = (typeof window !== "undefined" && window.I18N) || { de: {}, en: {} };
 const TABS = [
 	"overview", "live", "trend", "notifications", "inverter", "battery", "grid",
-	"control", "registers", "hcu", "config", "logs", "diag",
+	"control", "registers", "hcu", "config", "update", "logs", "diag",
 ];
 let lang = localStorage.getItem("lang") || "de";
 const _storedTheme = localStorage.getItem("theme");
@@ -78,6 +78,197 @@ async function refreshVersion() {
 		renderUpdateMenu();
 	} catch {
 		/* version is non-critical */
+	}
+}
+
+// ── OTA updates tab ────────────────────────────────────────────
+let otaWired = false;
+async function loadOta() {
+	await refreshOta();
+	if (otaWired) return;
+	otaWired = true;
+	$("otaCheck")?.addEventListener("click", async () => {
+		$("otaStatusMsg").textContent = "Prüfe …";
+		try {
+			const s = await fetch("/api/ota/check", { method: "POST", headers: authHeaders() }).then((r) => r.json());
+			if (s && !s.error) { renderOta(s); $("otaStatusMsg").textContent = s.updateAvailable ? "" : "Aktuell."; }
+			else $("otaStatusMsg").textContent = "Prüfung fehlgeschlagen.";
+		} catch {
+			$("otaStatusMsg").textContent = "Prüfung fehlgeschlagen.";
+		}
+	});
+	$("otaInstall")?.addEventListener("click", installOta);
+	$("otaMode")?.addEventListener("change", saveOtaConfig);
+	$("otaChannel")?.addEventListener("change", saveOtaConfig);
+	$("anaSave")?.addEventListener("click", saveAnalytics);
+	loadAnalytics();
+}
+
+async function refreshOta() {
+	try {
+		const s = await fetch("/api/ota/status").then((r) => r.json());
+		if (s && !s.error) renderOta(s);
+	} catch {
+		/* OTA is non-critical */
+	}
+}
+
+function renderOta(s) {
+	if (otaInstalling) return; // don't disturb the in-progress install UI
+	dl("otaVersions", [
+		["Installiert (Kern)", "v" + s.coreVersion],
+		["Laufend (OTA)", s.otaActive ? "v" + s.otaVersion : "—"],
+		[`Neueste (${s.channel === "experimental" ? "exp" : "stable"})`, s.latest ? "v" + s.latest : "—"],
+	]);
+	if ($("otaMode")) $("otaMode").value = s.mode;
+	if ($("otaChannel")) $("otaChannel").value = s.channel;
+	if ($("otaExpHint")) $("otaExpHint").hidden = s.channel !== "experimental";
+	const inst = $("otaInstall");
+	const core = $("otaCoreLink");
+	if (inst) inst.hidden = !(s.updateAvailable && !s.requiresCore);
+	if (core) {
+		core.hidden = !(s.updateAvailable && s.requiresCore);
+		if (!core.hidden) core.href = s.releaseUrl || GITHUB_RELEASES;
+	}
+	if (s.lastError && $("otaStatusMsg") && !$("otaStatusMsg").textContent) {
+		$("otaStatusMsg").textContent = "Hinweis: " + s.lastError;
+	}
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let otaInstalling = false;
+
+// Drive the progress UI. step: install|restart|done|error.
+function setOtaProgress(step, msg, pct, indeterminate) {
+	const wrap = $("otaProgress");
+	if (!wrap) return;
+	wrap.hidden = false;
+	wrap.dataset.state = step;
+	const bar = $("otaBar");
+	if (bar) {
+		bar.style.width = Math.max(0, Math.min(100, pct || 0)) + "%";
+		bar.classList.toggle("indeterminate", !!indeterminate);
+	}
+	const lbl = $("otaProgressMsg");
+	if (lbl) lbl.textContent = msg || "";
+	// Highlight steps.
+	const order = { install: 0, restart: 1, done: 2, error: 1 };
+	const active = order[step] ?? 0;
+	document.querySelectorAll("#otaSteps .otaStep").forEach((el) => {
+		const idx = { install: 0, restart: 1, done: 2 }[el.dataset.step];
+		el.classList.toggle("active", idx === active && step !== "error");
+		el.classList.toggle("done", idx < active || step === "done");
+		el.classList.toggle("error", step === "error" && idx === 1);
+	});
+}
+
+// Poll /api/version until the plugin has restarted onto the new build, then
+// reload. Robust against the install response never arriving (the server may
+// exit mid-request) and against briefly catching the old server before it goes
+// down (we require either an observed downtime or a changed version).
+async function waitForRestart(beforeVersion) {
+	let elapsed = 0;
+	let sawDown = false;
+	const step = 1500;
+	const maxWait = 150000;
+	while (elapsed < maxWait) {
+		await sleep(step);
+		elapsed += step;
+		setOtaProgress("restart", "Plugin startet neu …", 55 + (elapsed / maxWait) * 40, true);
+		let d = null;
+		try {
+			const r = await fetch("/api/version", { cache: "no-store" });
+			d = r.ok ? await r.json() : null;
+		} catch {
+			d = null;
+		}
+		if (!d || !d.version) { sawDown = true; continue; }
+		if (sawDown || d.version !== beforeVersion) {
+			setOtaProgress("done", `Fertig – Version ${d.version}. Seite wird neu geladen …`, 100, false);
+			await sleep(1300);
+			location.reload();
+			return;
+		}
+		// Server still up on the old version — it hasn't restarted yet.
+	}
+	setOtaProgress("error", "Neustart dauert länger als erwartet — bitte Seite manuell neu laden.", 95, false);
+	otaInstalling = false;
+}
+
+function setOtaControlsDisabled(on) {
+	for (const id of ["otaInstall", "otaCheck", "otaMode", "otaChannel"]) {
+		const el = $(id);
+		if (el) el.disabled = on;
+	}
+}
+
+async function installOta() {
+	if (otaInstalling) return; // guard against double-clicks
+	if (!(await ensureAdmin())) return;
+	otaInstalling = true;
+	setOtaControlsDisabled(true);
+	$("otaStatusMsg").textContent = "";
+	const beforeVersion = updateInfo.version || "";
+	setOtaProgress("install", "Update wird heruntergeladen und installiert …", 30, true);
+	try {
+		// The server restarts right after installing, so this request may
+		// resolve with {ok:true}, or fail mid-flight — both mean "installed".
+		const r = await fetch("/api/ota/install", { method: "POST", headers: authHeaders() })
+			.then((x) => x.json())
+			.catch(() => ({ ok: true, _restarting: true }));
+		if (r && r.ok === false) {
+			// A genuine refusal (already-current / requires-core / verify-failed).
+			setOtaProgress("error", "Update nicht möglich: " + (r.reason || (r.error && r.error.message) || "unbekannt"), 0, false);
+			setOtaControlsDisabled(false);
+			otaInstalling = false;
+			return;
+		}
+		setOtaProgress("restart", "Installiert – Plugin startet neu …", 55, true);
+		await waitForRestart(beforeVersion);
+	} catch {
+		setOtaProgress("restart", "Plugin startet neu …", 55, true);
+		await waitForRestart(beforeVersion);
+	}
+}
+
+async function saveOtaConfig() {
+	if (!(await ensureAdmin())) { refreshOta(); return; }
+	const updates = { mode: $("otaMode").value, channel: $("otaChannel").value };
+	try {
+		await writeJSON("/api/config", { updates });
+		$("otaStatusMsg").textContent = "Gespeichert.";
+		refreshOta();
+	} catch {
+		$("otaStatusMsg").textContent = "Speichern fehlgeschlagen.";
+	}
+}
+
+async function loadAnalytics() {
+	try {
+		const cfg = await fetch("/api/config").then((r) => r.json());
+		const a = cfg.analytics || {};
+		if ($("anaEnabled")) $("anaEnabled").checked = !!a.enabled;
+		if ($("anaEndpoint")) $("anaEndpoint").value = a.endpoint || "";
+	} catch {
+		/* ignore */
+	}
+	try {
+		const p = await fetch("/api/analytics/preview").then((r) => r.json());
+		if ($("anaPreview")) $("anaPreview").textContent = JSON.stringify(p, null, 2);
+	} catch {
+		/* ignore */
+	}
+}
+
+async function saveAnalytics() {
+	if (!(await ensureAdmin())) return;
+	const analytics = { enabled: $("anaEnabled").checked, endpoint: $("anaEndpoint").value.trim() };
+	try {
+		await writeJSON("/api/config", { analytics });
+		$("anaStatus").textContent = "Gespeichert.";
+		loadAnalytics();
+	} catch (e) {
+		$("anaStatus").textContent = "Fehler: " + (e.message || "");
 	}
 }
 
@@ -266,6 +457,7 @@ function activateTab(name) {
 	if (name === "overview") refreshSparklines();
 	if (name === "hcu") refreshHcuMessages();
 	if (name === "diag") refreshDiag();
+	if (name === "update") loadOta();
 }
 window.addEventListener("hashchange", () => {
 	const n = location.hash.replace("#", "");

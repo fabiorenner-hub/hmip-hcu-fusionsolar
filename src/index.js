@@ -1,10 +1,14 @@
 "use strict";
 
-// hmip-plugin-fusionsolar — entry point.
+// hmip-plugin-fusionsolar — plugin entry.
+//
+// This module exports `main()` and is started by the bootstrap loader
+// (src/bootstrap/loader.js), which decides between this image-baked build and
+// an OTA payload from /data/ota/active. When run directly (node src/index.js)
+// it boots itself. After a successful boot it calls global.__otaMarkHealthy()
+// so the loader can reset its crash-loop counter.
 //
 // CLI:  node src/index.js <pluginId> <hcuHost> <authTokenFile>
-// Container entrypoint passes <hcuHost>=host.containers.internal and the
-// auth token mounted at /TOKEN.
 
 const log = require("./logger");
 const config = require("./config");
@@ -19,288 +23,295 @@ const { buildDevices, handleControl } = require("./devices/mapper");
 const { buildServer } = require("./dashboard/server");
 const notifications = require("./notifications");
 const updateCheck = require("./update-check");
+const { OtaManager } = require("./ota/manager");
+const { CallHome } = require("./analytics/call-home");
 
-let PKG_VERSION = "0.0.0";
-try { PKG_VERSION = require("../package.json").version || PKG_VERSION; } catch { /* ignore */ }
+// CORE_VERSION = the image build (Dockerfile HMIP_VERSION); RUNNING_VERSION =
+// the OTA payload version when booted from OTA, else the core. The OTA bundle
+// does not ship package.json, so env wins over the file fallback.
+let _pkgVersion = "";
+try { _pkgVersion = require("../package.json").version || ""; } catch { /* ignore */ }
+const CORE_VERSION = process.env.HMIP_VERSION || _pkgVersion || "0.0.0";
+const RUNNING_VERSION = process.env.HMIP_OTA_VERSION || CORE_VERSION;
+const PKG_VERSION = RUNNING_VERSION;
 
 const PLUGIN_FRIENDLY = {
 	en: "Sun2000 / FusionSolar",
 	de: "Sun2000 / FusionSolar",
 };
 
-const args = process.argv.slice(2);
-const pluginId = args[0];
-const hcuHost = args[1] || "host.containers.internal";
-const tokenFile = args[2] || "/TOKEN";
+const DATA_DIR = process.env.HMIP_DATA_DIR || "/data";
 
-if (!pluginId) {
-	console.error("Usage: node src/index.js <pluginId> <hcuHost> <authTokenFile>");
-	process.exit(2);
-}
+async function main() {
+	const args = process.argv.slice(2);
+	const pluginId = args[0];
+	const hcuHost = args[1] || "host.containers.internal";
+	const tokenFile = args[2] || "/TOKEN";
 
-const authToken = HcuClient.readToken(tokenFile);
-if (!authToken) {
-	log.error("No auth token, exiting");
-	process.exit(2);
-}
-
-config.load();
-
-// Restore persisted history (non-fatal if missing/corrupt) and start the
-// periodic writer so the long-term tiers survive restarts.
-historyStore.loadInto(history);
-const _histCfg = () => config.get().history || {};
-const stopHistoryWriter = historyStore.startPeriodicWriter(history, {
-	intervalMs: (_histCfg().persistIntervalSec || 300) * 1000,
-	opts: { includeRawWindowMs: (_histCfg().rawWindowSec || 0) * 1000 },
-});
-
-const hcu = new HcuClient({
-	pluginId,
-	host: hcuHost,
-	authToken,
-	friendlyName: PLUGIN_FRIENDLY,
-});
-
-const poller = new Poller(config.get());
-let lastDevices = [];
-
-// Notification subsystem: passive subscriptions to the poller/HCU; never
-// disturbs the existing snapshot/publishStatusEvents flow.
-notifications.init(config.get);
-notifications.attach({ poller, hcu });
-
-// Periodically check GitHub for a newer release. When one appears, raise a
-// one-shot notification (with the release link) into the Notification Center
-// and Telegram. The dashboard reads the live status from /api/version.
-const stopUpdateCheck = updateCheck.start({
-	currentVersion: PKG_VERSION,
-	notify: (s) => {
-		notifications.notify(
-			"plugin-update",
-			"info",
-			"Update verfügbar",
-			`Version ${s.latest} ist verfügbar (installiert: ${PKG_VERSION}). ${s.releaseUrl}`,
-			{ latest: s.latest, current: PKG_VERSION, url: s.releaseUrl }
-		);
-	},
-});
-// Last STATUS_EVENT feature payload we sent per deviceId. Used to suppress
-// re-emitting an unchanged state every poll: the HCU/app keep the last value,
-// so re-asserting it is pure noise (and, for controllable devices like the
-// force-charge SWITCH, it's the anti-pattern that can confuse the app).
-const lastSentFeatures = new Map();
-
-function recomputeReadiness() {
-	if (!config.isReady()) return "CONFIG_REQUIRED";
-	const snap = poller.getSnapshot();
-	if (!snap.connected && !snap.lastUpdate) return "CONFIG_REQUIRED";
-	return "READY";
-}
-
-function publishStatusEvents({ force = false } = {}) {
-	if (!hcu.connected) return;
-	const snap = poller.getSnapshot();
-	const devices = buildDevices(config.get(), snap);
-	lastDevices = devices;
-	// Remember SN for the control mapper:
-	config.get()._lastSn = snap.static?.sn;
-
-	// Persist the inverter SN the very first time we see one. From then on
-	// HmIP device IDs stay constant across plugin restarts even if a later
-	// startup fails to read the SN immediately (slow Modbus, night mode).
-	const liveSn = snap.static?.sn;
-	const cfg = config.get();
-	if (liveSn && !cfg.persistedSn) {
-		log.info(`Persisting inverter SN ${liveSn} for stable device IDs`);
-		config.save({ persistedSn: liveSn });
+	if (!pluginId) {
+		console.error("Usage: node src/index.js <pluginId> <hcuHost> <authTokenFile>");
+		process.exit(2);
 	}
 
-	const included = hcu.includedDeviceIds;
-	for (const d of devices) {
-		if (included.size && !included.has(d.deviceId)) continue;
-		// Skip devices whose state is byte-for-byte unchanged since the last
-		// emit, unless we're forced to (inclusion / post-control confirmation).
-		const key = JSON.stringify(d.features);
-		if (!force && lastSentFeatures.get(d.deviceId) === key) continue;
-		lastSentFeatures.set(d.deviceId, key);
-		hcu.send(M.statusEvent(pluginId, d.deviceId, d.features));
+	const authToken = HcuClient.readToken(tokenFile);
+	if (!authToken) {
+		log.error("No auth token, exiting");
+		process.exit(2);
 	}
-}
 
-// Wire HCU events ───────────────────────────────────────────────
-hcu.on("open", () => {
-	hcu.sendPluginState(recomputeReadiness());
-});
+	config.load();
 
-hcu.on("pluginStateRequest", (msg) => {
-	hcu.respondPluginState(msg.id, recomputeReadiness());
-});
+	// Restore persisted history (non-fatal if missing/corrupt) and start the
+	// periodic writer so the long-term tiers survive restarts.
+	historyStore.loadInto(history);
+	const histCfg = () => config.get().history || {};
+	const stopHistoryWriter = historyStore.startPeriodicWriter(history, {
+		intervalMs: (histCfg().persistIntervalSec || 300) * 1000,
+		opts: { includeRawWindowMs: (histCfg().rawWindowSec || 0) * 1000 },
+	});
 
-hcu.on("discoverRequest", (msg) => {
-	const devices = buildDevices(config.get(), poller.getSnapshot());
-	lastDevices = devices;
-	hcu.send(M.discoverResponse(pluginId, devices, msg.id));
-});
+	const hcu = new HcuClient({ pluginId, host: hcuHost, authToken, friendlyName: PLUGIN_FRIENDLY });
+	const poller = new Poller(config.get());
+	let lastDevices = [];
 
-hcu.on("statusRequest", (msg) => {
-	const devices = buildDevices(config.get(), poller.getSnapshot());
-	lastDevices = devices;
-	const wantIds = new Set(msg.body?.deviceIds || []);
-	const filtered = wantIds.size ? devices.filter((d) => wantIds.has(d.deviceId)) : devices;
-	hcu.send(M.statusResponse(pluginId, filtered, msg.id));
-});
+	// Notification subsystem: passive subscriptions to the poller/HCU.
+	notifications.init(config.get);
+	notifications.attach({ poller, hcu });
 
-hcu.on("controlRequest", async (msg) => {
-	const { deviceId, features } = msg.body || {};
-	const result = await handleControl(poller.getModbus(), config.get(), deviceId, features || []);
-	hcu.send(M.controlResponse(pluginId, deviceId, result.success, result.error, msg.id));
-	// Re-publish state shortly after the write so HmIP reflects reality.
-	// Force it: the commanded value may already match our cached state, but
-	// the HCU still expects a confirming event after a control round-trip.
-	setTimeout(() => publishStatusEvents({ force: true }), 1500);
-});
+	// Header version-badge check (client-facing "newer on GitHub").
+	const stopUpdateCheck = updateCheck.start({
+		currentVersion: PKG_VERSION,
+		notify: (s) => {
+			notifications.notify(
+				"plugin-update",
+				"info",
+				"Update verfügbar",
+				`Version ${s.latest} ist verfügbar (installiert: ${PKG_VERSION}). ${s.releaseUrl}`,
+				{ latest: s.latest, current: PKG_VERSION, url: s.releaseUrl }
+			);
+		},
+	});
 
-hcu.on("configTemplateRequest", (msg) => {
-	const lang = msg.body?.languageCode || "de";
-	hcu.send(M.configTemplateResponse(pluginId, cfgTpl.build(config.get(), lang), msg.id));
-});
+	// OTA update manager (stable/experimental channels, install + restart).
+	const ota = new OtaManager({
+		getConfig: () => config.get(),
+		dataDir: DATA_DIR,
+		coreVersion: CORE_VERSION,
+		requestRestart: () => { void gracefulExit(0); },
+		log: (lvl, msg) => (typeof log[lvl] === "function" ? log[lvl](msg) : log.info(msg)),
+	});
+	ota.start();
 
-hcu.on("configUpdateRequest", async (msg) => {
-	try {
-		const next = cfgTpl.applyUpdate(config.get(), msg.body?.properties || {});
-		config.save(next);
-		// Only tear down the Modbus connection if the connection-relevant
-		// fields actually changed. Reconnecting against the SDongle when it
-		// isn't necessary triggers its rate-limiter and locks us out for
-		// 10+ minutes.
-		const softUpdated = poller.updateConfig(config.get());
-		if (!softUpdated) {
-			log.info("Modbus connection settings changed — restarting poller");
-			await poller.restart(config.get());
+	// Opt-in anonymous analytics (default OFF).
+	const callHome = new CallHome({
+		dataDir: DATA_DIR,
+		getConfig: () => config.get().analytics || {},
+		buildPayload: () => ({
+			version: RUNNING_VERSION,
+			coreVersion: CORE_VERSION,
+			channel: (config.get().updates || {}).channel || "stable",
+			otaActive: process.env.HMIP_OTA_ACTIVE === "1",
+			locale: "de",
+			uptimeH: Math.round((process.uptime() / 3600) * 10) / 10,
+			counts: { devices: lastDevices.length },
+		}),
+		logger: (lvl, msg) => (typeof log[lvl] === "function" ? log[lvl](msg) : log.info(msg)),
+	});
+	callHome.start();
+
+	const lastSentFeatures = new Map();
+
+	function recomputeReadiness() {
+		if (!config.isReady()) return "CONFIG_REQUIRED";
+		const snap = poller.getSnapshot();
+		if (!snap.connected && !snap.lastUpdate) return "CONFIG_REQUIRED";
+		return "READY";
+	}
+
+	function publishStatusEvents({ force = false } = {}) {
+		if (!hcu.connected) return;
+		const snap = poller.getSnapshot();
+		const devices = buildDevices(config.get(), snap);
+		lastDevices = devices;
+		config.get()._lastSn = snap.static?.sn;
+
+		const liveSn = snap.static?.sn;
+		const cfg = config.get();
+		if (liveSn && !cfg.persistedSn) {
+			log.info(`Persisting inverter SN ${liveSn} for stable device IDs`);
+			config.save({ persistedSn: liveSn });
 		}
-		dashboard.maybeRestart(config.get());
-		hcu.send(
-			M.configUpdateResponse(
-				pluginId,
-				"APPLIED",
-				config.isReady() ? "Konfiguration übernommen." : "Konfiguration gespeichert. Wechselrichter-Adresse fehlt.",
-				msg.id
-			)
-		);
-		hcu.sendPluginState(recomputeReadiness());
-	} catch (e) {
-		log.error("Config update failed:", e);
-		hcu.send(M.configUpdateResponse(pluginId, "FAILED", e.message, msg.id));
-	}
-});
 
-hcu.on("inclusion", () => publishStatusEvents({ force: true }));
-
-// Wire poller events ───────────────────────────────────────────
-poller.on("snapshot", (snap) => {
-	history.pushSnapshot(snap);
-	publishStatusEvents();
-});
-
-// Local debug dashboard ────────────────────────────────────────
-const dashboard = (() => {
-	let server = null;
-	let activePort = null;
-
-	function start(c) {
-		if (!c.dashboardEnabled) return;
-		const app = buildServer({
-			getSnapshot: () => poller.getSnapshot(),
-			getModbus: () => poller.getModbus(),
-			getConfig: () => config.get(),
-			saveConfig: async (patch) => {
-				// Never let the redaction placeholder overwrite a real secret.
-				const clean = { ...patch };
-				for (const k of ["cloudPassword", "adminPassword"]) {
-					if (clean[k] === "•••") delete clean[k];
-				}
-				// Same for the nested Telegram bot token.
-				if (clean.notifications && clean.notifications.telegram && clean.notifications.telegram.botToken === "•••") {
-					clean.notifications = { ...clean.notifications, telegram: { ...clean.notifications.telegram } };
-					delete clean.notifications.telegram.botToken;
-				}
-				const next = config.save(clean);
-				const softUpdated = poller.updateConfig(next);
-				if (!softUpdated) {
-					log.info("Modbus connection settings changed via dashboard — restarting poller");
-					await poller.restart(next);
-				}
-				return next;
-			},
-			restoreConfig: async (doc) => {
-				const next = config.restore(doc); // throws on invalid → 400 upstream
-				const softUpdated = poller.updateConfig(next);
-				if (!softUpdated) {
-					log.info("Modbus connection settings changed via config restore — restarting poller");
-					await poller.restart(next);
-				}
-				return next;
-			},
-			scheduleReset: config.scheduleReset,
-			clearPersistedSn: config.clearPersistedSn,
-			getHcuStatus: () => ({
-				connected: hcu.connected,
-				includedDevices: hcu.includedDeviceIds.size,
-				pluginId,
-				host: hcuHost,
-			}),
-			getDevices: () => lastDevices,
-			notifications,
-		});
-		server = app.listen(c.dashboardPort, "0.0.0.0", () => {
-			activePort = c.dashboardPort;
-			log.info(`Dashboard listening on :${c.dashboardPort}`);
-		});
+		const included = hcu.includedDeviceIds;
+		for (const d of devices) {
+			if (included.size && !included.has(d.deviceId)) continue;
+			const key = JSON.stringify(d.features);
+			if (!force && lastSentFeatures.get(d.deviceId) === key) continue;
+			lastSentFeatures.set(d.deviceId, key);
+			hcu.send(M.statusEvent(pluginId, d.deviceId, d.features));
+		}
 	}
 
-	function stop() {
-		return new Promise((res) => {
-			if (!server) return res();
-			server.close(() => {
-				server = null;
-				activePort = null;
-				res();
+	// Wire HCU events ───────────────────────────────────────────
+	hcu.on("open", () => { hcu.sendPluginState(recomputeReadiness()); });
+	hcu.on("pluginStateRequest", (msg) => { hcu.respondPluginState(msg.id, recomputeReadiness()); });
+	hcu.on("discoverRequest", (msg) => {
+		const devices = buildDevices(config.get(), poller.getSnapshot());
+		lastDevices = devices;
+		hcu.send(M.discoverResponse(pluginId, devices, msg.id));
+	});
+	hcu.on("statusRequest", (msg) => {
+		const devices = buildDevices(config.get(), poller.getSnapshot());
+		lastDevices = devices;
+		const wantIds = new Set(msg.body?.deviceIds || []);
+		const filtered = wantIds.size ? devices.filter((d) => wantIds.has(d.deviceId)) : devices;
+		hcu.send(M.statusResponse(pluginId, filtered, msg.id));
+	});
+	hcu.on("controlRequest", async (msg) => {
+		const { deviceId, features } = msg.body || {};
+		const result = await handleControl(poller.getModbus(), config.get(), deviceId, features || []);
+		hcu.send(M.controlResponse(pluginId, deviceId, result.success, result.error, msg.id));
+		setTimeout(() => publishStatusEvents({ force: true }), 1500);
+	});
+	hcu.on("configTemplateRequest", (msg) => {
+		const lang = msg.body?.languageCode || "de";
+		hcu.send(M.configTemplateResponse(pluginId, cfgTpl.build(config.get(), lang), msg.id));
+	});
+	hcu.on("configUpdateRequest", async (msg) => {
+		try {
+			const next = cfgTpl.applyUpdate(config.get(), msg.body?.properties || {});
+			config.save(next);
+			const softUpdated = poller.updateConfig(config.get());
+			if (!softUpdated) {
+				log.info("Modbus connection settings changed — restarting poller");
+				await poller.restart(config.get());
+			}
+			dashboard.maybeRestart(config.get());
+			hcu.send(M.configUpdateResponse(pluginId, "APPLIED", config.isReady() ? "Konfiguration übernommen." : "Konfiguration gespeichert. Wechselrichter-Adresse fehlt.", msg.id));
+			hcu.sendPluginState(recomputeReadiness());
+		} catch (e) {
+			log.error("Config update failed:", e);
+			hcu.send(M.configUpdateResponse(pluginId, "FAILED", e.message, msg.id));
+		}
+	});
+	hcu.on("inclusion", () => publishStatusEvents({ force: true }));
+
+	// Wire poller events ───────────────────────────────────────
+	poller.on("snapshot", (snap) => {
+		history.pushSnapshot(snap);
+		publishStatusEvents();
+	});
+
+	// Local debug dashboard ────────────────────────────────────
+	const dashboard = (() => {
+		let server = null;
+		let activePort = null;
+
+		function start(c) {
+			if (!c.dashboardEnabled) return;
+			const app = buildServer({
+				getSnapshot: () => poller.getSnapshot(),
+				getModbus: () => poller.getModbus(),
+				getConfig: () => config.get(),
+				saveConfig: async (patch) => {
+					const clean = { ...patch };
+					for (const k of ["cloudPassword", "adminPassword"]) {
+						if (clean[k] === "•••") delete clean[k];
+					}
+					if (clean.notifications && clean.notifications.telegram && clean.notifications.telegram.botToken === "•••") {
+						clean.notifications = { ...clean.notifications, telegram: { ...clean.notifications.telegram } };
+						delete clean.notifications.telegram.botToken;
+					}
+					const next = config.save(clean);
+					const softUpdated = poller.updateConfig(next);
+					if (!softUpdated) {
+						log.info("Modbus connection settings changed via dashboard — restarting poller");
+						await poller.restart(next);
+					}
+					return next;
+				},
+				restoreConfig: async (doc) => {
+					const next = config.restore(doc);
+					const softUpdated = poller.updateConfig(next);
+					if (!softUpdated) {
+						log.info("Modbus connection settings changed via config restore — restarting poller");
+						await poller.restart(next);
+					}
+					return next;
+				},
+				scheduleReset: config.scheduleReset,
+				clearPersistedSn: config.clearPersistedSn,
+				getHcuStatus: () => ({ connected: hcu.connected, includedDevices: hcu.includedDeviceIds.size, pluginId, host: hcuHost }),
+				getDevices: () => lastDevices,
+				notifications,
+				ota,
+				callHome,
 			});
-		});
+			server = app.listen(c.dashboardPort, "0.0.0.0", () => {
+				activePort = c.dashboardPort;
+				log.info(`Dashboard listening on :${c.dashboardPort}`);
+			});
+			// Dashboard start must be non-fatal (a bind error must not kill the plugin).
+			if (server && typeof server.on === "function") {
+				server.on("error", (e) => log.error("Dashboard server error (non-fatal):", e.message));
+			}
+		}
+
+		function stop() {
+			return new Promise((res) => {
+				if (!server) return res();
+				server.close(() => { server = null; activePort = null; res(); });
+			});
+		}
+
+		async function maybeRestart(c) {
+			const want = c.dashboardEnabled;
+			const portChanged = c.dashboardPort !== activePort;
+			if (server && (!want || portChanged)) await stop();
+			if (want && !server) start(c);
+		}
+
+		return { start, stop, maybeRestart };
+	})();
+
+	let exiting = false;
+	async function gracefulExit(code) {
+		if (exiting) return;
+		exiting = true;
+		try {
+			historyStore.persist(history, { includeRawWindowMs: (histCfg().rawWindowSec || 0) * 1000 });
+			stopHistoryWriter();
+			stopUpdateCheck();
+			ota.stop();
+			callHome.stop();
+		} catch (e) {
+			log.error("Shutdown cleanup failed:", e.message);
+		}
+		poller.stop();
+		await dashboard.stop();
+		process.exit(code);
 	}
 
-	async function maybeRestart(c) {
-		const want = c.dashboardEnabled;
-		const portChanged = c.dashboardPort !== activePort;
-		if (server && (!want || portChanged)) await stop();
-		if (want && !server) start(c);
-	}
+	process.on("SIGTERM", () => { log.info("SIGTERM received, shutting down"); void gracefulExit(0); });
+	process.on("SIGINT", () => { log.info("SIGINT received, shutting down"); void gracefulExit(0); });
 
-	return { start, stop, maybeRestart };
-})();
-
-// Boot ─────────────────────────────────────────────────────────
-(async () => {
+	// Boot ───────────────────────────────────────────────────────
 	await poller.start();
 	dashboard.start(config.get());
 	hcu.connect();
-})();
 
-process.on("SIGTERM", async () => {
-	log.info("SIGTERM received, shutting down");
-	try { historyStore.persist(history, { includeRawWindowMs: (_histCfg().rawWindowSec || 0) * 1000 }); stopHistoryWriter(); stopUpdateCheck(); } catch (e) { log.error("History persist on exit failed:", e.message); }
-	poller.stop();
-	await dashboard.stop();
-	process.exit(0);
-});
-process.on("SIGINT", async () => {
-	log.info("SIGINT received, shutting down");
-	try { historyStore.persist(history, { includeRawWindowMs: (_histCfg().rawWindowSec || 0) * 1000 }); stopHistoryWriter(); stopUpdateCheck(); } catch (e) { log.error("History persist on exit failed:", e.message); }
-	poller.stop();
-	await dashboard.stop();
-	process.exit(0);
-});
+	// Tell the loader this build booted cleanly (resets the crash-loop counter).
+	if (typeof globalThis.__otaMarkHealthy === "function") {
+		try { globalThis.__otaMarkHealthy(); } catch { /* ignore */ }
+	}
+}
 
+// Global robustness: never let a stray rejection/exception kill the process.
 process.on("unhandledRejection", (e) => log.error("UnhandledRejection:", e));
 process.on("uncaughtException", (e) => log.error("UncaughtException:", e));
+
+module.exports = { main };
+
+if (require.main === module) {
+	main().catch((e) => { log.error("Fatal boot error:", e && e.message ? e.message : e); process.exit(1); });
+}

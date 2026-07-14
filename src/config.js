@@ -84,6 +84,12 @@ const DEFAULTS = {
 	security: { loginRateLimit: { windowSec: 900, maxAttempts: 5 } },
 	// ── History persistence ───────────────────────────────────────
 	history: { persistIntervalSec: 300, rawWindowSec: 0 },
+	// ── OTA updates ───────────────────────────────────────────────
+	// mode: manual|auto, channel: stable|experimental. Experimental pulls the
+	// rolling prerelease and never reaches stable users.
+	updates: { mode: "auto", channel: "stable", checkIntervalHours: 6 },
+	// ── Anonymous, opt-in analytics (default OFF; family is LOCAL/no-telemetry)
+	analytics: { enabled: false, endpoint: "", intervalHours: 24 },
 };
 
 let current = { ...DEFAULTS };
@@ -128,6 +134,28 @@ function validateNotifications(n) {
 	for (const [key, c] of Object.entries(n.categories || {})) {
 		if (!c || typeof c.enabled !== "boolean") throw new Error(`notifications.categories.${key}.enabled must be boolean`);
 		if (!SEVERITIES.includes(c.minSeverity)) throw new Error(`notifications.categories.${key}.minSeverity must be one of ${SEVERITIES.join("/")}`);
+	}
+}
+
+// Validate the OTA updates block. Throws on the first invalid value.
+function validateUpdates(u) {
+	if (!isPlainObject(u)) throw new Error("updates must be an object");
+	if (!["manual", "auto"].includes(u.mode)) throw new Error("updates.mode must be manual|auto");
+	if (!["stable", "experimental"].includes(u.channel)) throw new Error("updates.channel must be stable|experimental");
+	if (!(Number.isInteger(u.checkIntervalHours) && u.checkIntervalHours >= 1 && u.checkIntervalHours <= 168)) {
+		throw new Error("updates.checkIntervalHours must be an integer 1..168");
+	}
+}
+
+// Validate the analytics block. Endpoint (when set) must be https.
+function validateAnalytics(a) {
+	if (!isPlainObject(a)) throw new Error("analytics must be an object");
+	if (typeof a.enabled !== "boolean") throw new Error("analytics.enabled must be boolean");
+	if (a.endpoint !== undefined && a.endpoint !== "" && !/^https:\/\//.test(String(a.endpoint))) {
+		throw new Error("analytics.endpoint must be an https URL (or empty)");
+	}
+	if (!(Number.isInteger(a.intervalHours) && a.intervalHours >= 1 && a.intervalHours <= 168)) {
+		throw new Error("analytics.intervalHours must be an integer 1..168");
 	}
 }
 
@@ -218,7 +246,11 @@ function save(next) {
 	// invalid input, leaving the in-memory config unchanged (Requirement 2.7).
 	const merged = { ...current, ...next };
 	merged.notifications = deepMerge(current.notifications || DEFAULTS.notifications, (next && next.notifications) || {});
+	merged.updates = deepMerge(current.updates || DEFAULTS.updates, (next && next.updates) || {});
+	merged.analytics = deepMerge(current.analytics || DEFAULTS.analytics, (next && next.analytics) || {});
 	validateNotifications(merged.notifications);
+	validateUpdates(merged.updates);
+	validateAnalytics(merged.analytics);
 	current = merged;
 	ensureDir();
 	try {
@@ -243,6 +275,8 @@ function restore(document) {
 	}
 	const merged = deepMerge(DEFAULTS, document);
 	validateNotifications(merged.notifications); // throws → current unchanged
+	validateUpdates(merged.updates);
+	validateAnalytics(merged.analytics);
 	current = merged;
 	ensureDir();
 	try {
@@ -258,4 +292,4 @@ function isReady(c = current) {
 	return Boolean(c.inverterHost && c.inverterPort);
 }
 
-module.exports = { load, save, get, isReady, scheduleReset, clearPersistedSn, DEFAULTS, deepMerge, validateNotifications, restore };
+module.exports = { load, save, get, isReady, scheduleReset, clearPersistedSn, DEFAULTS, deepMerge, validateNotifications, validateUpdates, validateAnalytics, restore };
