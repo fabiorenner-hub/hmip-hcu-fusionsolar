@@ -50,6 +50,23 @@ chmod +x build.sh
 - HCUweb config page with grouped properties.
 - Local debug dashboard on port 8088 with live values, register browser, write-register tool, energy-flow diagram.
 
+## Updates (over-the-air)
+
+Under **Advanced** you can pick an update channel and mode:
+
+- **stable** (default) — vetted GitHub releases.
+- **experimental** — rolling prereleases, delivered over-the-air without a new
+  `.tar.gz`/HCUweb upload. For testers.
+- **mode** `manual` (default) checks in the background and lets you install on
+  demand; `auto` installs new versions on the selected channel automatically.
+
+The plugin boots through a small bootstrap loader that runs either the baked-in
+image or an installed OTA payload, with **crash-loop protection**: if an OTA
+payload fails to start three times it is quarantined and the plugin rolls back
+to the image automatically. A stable core image always wins over an older OTA
+payload. Major upgrades that need a newer core still ship as a `.tar.gz` via
+HCUweb.
+
 ## Troubleshooting
 
 Having trouble? Plugin connects to the dongle but reads time out, or values

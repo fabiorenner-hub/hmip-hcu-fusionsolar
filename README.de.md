@@ -50,6 +50,25 @@ chmod +x build.sh
 - HCUweb-Konfigurationsseite mit gruppierten Properties.
 - Lokales Debug-Dashboard auf Port 8088 mit Live-Werten, Register-Browser, Write-Register-Tool, Energieflussdiagramm.
 
+## Updates (over-the-air)
+
+Unter **Erweitert** lassen sich Update-Kanal und -Modus wählen:
+
+- **stable** (Standard) — geprüfte GitHub-Releases.
+- **experimental** — rollierende Vorab-Versionen, over-the-air ausgeliefert ohne
+  neuen `.tar.gz`-/HCUweb-Upload. Für Tester.
+- **Modus** `manuell` (Standard) prüft im Hintergrund und lässt dich bei Bedarf
+  installieren; `automatisch` installiert neue Versionen des gewählten Kanals
+  selbstständig.
+
+Das Plugin startet über einen kleinen Bootstrap-Loader, der entweder das
+Image-Build oder ein installiertes OTA-Payload ausführt, mit
+**Crash-Loop-Schutz**: Scheitert ein OTA-Payload dreimal am Start, wird es in
+Quarantäne gestellt und das Plugin fällt automatisch auf das Image zurück. Ein
+stabiles Kern-Image gewinnt immer gegen ein älteres OTA-Payload. Größere
+Upgrades, die einen neueren Kern brauchen, kommen weiterhin als `.tar.gz` über
+HCUweb.
+
 ## Herausgeber
 
 Herausgegeben von **Fabio Renner**.

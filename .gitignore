@@ -15,3 +15,6 @@ dist/*
 _release_notes.md
 _smoke*.js
 _probe.js
+
+# Local-only notes (never published)
+*.local.md
