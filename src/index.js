@@ -10,6 +10,8 @@
 //
 // CLI:  node src/index.js <pluginId> <hcuHost> <authTokenFile>
 
+const path = require("path");
+const { promises: fsp } = require("fs");
 const log = require("./logger");
 const config = require("./config");
 const history = require("./history");
@@ -102,22 +104,35 @@ async function main() {
 	});
 	ota.start();
 
-	// Opt-in anonymous analytics (default OFF).
+	// Anonymous usage statistics (on by default, off-switch + preview in the UI).
+	// Sends only pseudonymous technical metadata — never PII/serial/config.
 	const callHome = new CallHome({
 		dataDir: DATA_DIR,
 		getConfig: () => config.get().analytics || {},
-		buildPayload: () => ({
-			version: RUNNING_VERSION,
+		buildMeta: () => ({
 			coreVersion: CORE_VERSION,
-			channel: (config.get().updates || {}).channel || "stable",
-			otaActive: process.env.HMIP_OTA_ACTIVE === "1",
-			locale: "de",
-			uptimeH: Math.round((process.uptime() / 3600) * 10) / 10,
-			counts: { devices: lastDevices.length },
+			otaVersion: RUNNING_VERSION,
+			buildId: RUNNING_VERSION,
+			arch: process.arch,
+			lang: "de",
 		}),
 		logger: (lvl, msg) => (typeof log[lvl] === "function" ? log[lvl](msg) : log.info(msg)),
 	});
 	callHome.start();
+
+	// Emit an "update" event once when the running version changed since the
+	// last boot (e.g. after an OTA update). Best-effort, non-blocking.
+	(async () => {
+		try {
+			const vFile = path.join(DATA_DIR, ".plugin-version");
+			let prev = null;
+			try { prev = (await fsp.readFile(vFile, "utf8")).trim(); } catch { /* first boot */ }
+			try { await fsp.mkdir(DATA_DIR, { recursive: true }); await fsp.writeFile(vFile, `${RUNNING_VERSION}\n`, "utf8"); } catch { /* ignore */ }
+			if (prev && prev !== RUNNING_VERSION) {
+				setTimeout(() => { callHome.reportUpdate().catch(() => undefined); }, 90000);
+			}
+		} catch { /* ignore */ }
+	})();
 
 	const lastSentFeatures = new Map();
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.3
+- Wartung und interne Verbesserungen.
+
 ## 0.8.2
 - **OTA-Installation mit sauberer Fortschrittsanzeige**: Der „Jetzt
   aktualisieren"-Button ist während des gesamten Vorgangs gesperrt (keine

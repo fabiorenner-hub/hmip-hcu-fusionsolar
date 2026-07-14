@@ -88,8 +88,11 @@ const DEFAULTS = {
 	// mode: manual|auto, channel: stable|experimental. Experimental pulls the
 	// rolling prerelease and never reaches stable users.
 	updates: { mode: "auto", channel: "stable", checkIntervalHours: 6 },
-	// ── Anonymous, opt-in analytics (default OFF; family is LOCAL/no-telemetry)
-	analytics: { enabled: false, endpoint: "", intervalHours: 24 },
+	// ── Anonymous usage statistics ────────────────────────────────
+	// On by default, endpoint prefilled. Sends only pseudonymous technical
+	// metadata (version/arch/lang). Can be switched off in the dashboard
+	// (Updates tab) and the exact payload is shown there via a preview.
+	analytics: { enabled: true, endpoint: "https://hcu.fabiorenner.de/ingest.php", intervalHours: 24, pingSecret: "" },
 };
 
 let current = { ...DEFAULTS };
